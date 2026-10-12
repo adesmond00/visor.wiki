@@ -1,16 +1,16 @@
-**[Visor wiki](Home)**
+**[Meta glasses protocol](Home)**
 
 - [Glossary](Glossary)
 - [Open questions](Open-questions)
 
 **The glasses**
 
-- [Hardware](Glasses-hardware)
+- [Hardware and models](Glasses-hardware)
 - [Firmware](Firmware)
 - [Radios and links](Radios-and-links)
 - [Service catalogue](Service-catalogue)
 
-**Protocol core**
+**The link**
 
 - [Overview](Protocol-overview)
 - [Transport and framing](Transport-and-framing)
@@ -35,7 +35,7 @@
 **Settings**
 
 - [Settings and RLDrive](Settings-and-RLDrive)
-- [Settings catalogue](Settings-catalogue)
+- [Setting keys](Settings-catalogue)
 - [MobileConfig](MobileConfig)
 - [Notifications and contacts](Notifications-and-contacts)
 
@@ -45,14 +45,3 @@
 - [Assistant events](Assistant-events)
 - [Voice and languages](Assistant-voice-and-languages)
 - [Follow-ups and photos](Assistant-follow-ups-and-photos)
-
-**The app**
-
-- [Architecture](App-architecture)
-- [Connection lifecycle](Connection-lifecycle)
-- [Setup flow](Setup-flow)
-- [Screens](App-screens)
-- [Media import pipeline](Media-import-pipeline)
-- [Assistant in the app](Assistant-in-the-app)
-- [Debugging](Debugging)
-- [Building and releasing](Building-and-releasing)

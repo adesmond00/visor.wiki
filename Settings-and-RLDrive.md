@@ -1,84 +1,74 @@
-The glasses keep their settings in two services. svc31 takes writes and answers with an ack that carries no information. svc33, RLDrive, holds the values and returns them on a sync. Visor writes most settings on svc31, writes the rest into RLDrive, and reads everything from RLDrive.
+The glasses keep their settings in two services. svc31 takes writes from the phone. svc33, RLDrive, holds the values and returns them on a sync. The phone writes most settings on svc31 and the rest into RLDrive, and it reads every value from RLDrive.
 
 ## Two services, two jobs
 
-| Service | Visor uses it for | Messages | Notes |
+| Service | Use | Messages | Notes |
 |---|---|---|---|
-| svc31 `smartglasses_settings` | writes only | type 2 SettingsSyncData (phone to glasses), type 3 SettingsAck (glasses to phone) | Any other type gets 0xD001. Sixteen types were swept on hardware, all answered 0xD001. |
-| svc33 `rl_drive` | reads, and writes for keys without a working svc31 field | type 1 SYNC_MESSAGE, type 5 CHUNKED_SYNC_MESSAGE | The setting key is the object uri. The value is the object data, as text. |
+| svc31 `smartglasses_settings` | writes only | type 2 SettingsSyncData (phone to glasses), type 3 SettingsAck (glasses to phone) | Any other type gets 0xD001. |
+| svc33 `rl_drive` | reads, and writes for keys with no usable svc31 field | type 1 SYNC_MESSAGE, type 5 CHUNKED_SYNC_MESSAGE | The setting key is the object uri. The value is the object data, as text. |
 
-Confidence: verified on build 70523680060800100, measured 2026-09-15 and 2026-09-16.
+The 0xD001 reply has two causes. One is an unknown message type. The other is a type 2 body that does not parse. A 0xD001 reply alone does not say which one happened.
 
-The dispatcher returns 0xD001 for two different faults. One is an unknown message type. The other is a type 2 body that does not parse. A 0xD001 reply alone does not say which one happened.
+## svc31 writes
 
-## svc31 writes: the ack proves nothing
+The glasses answer a type 2 message with a type 3 ack. The status is always 2 (SUCCESS), a fixed value in the firmware, including for keys the glasses drop. The ack shows that the message parsed. It does not show that the value took effect. Only a read on svc33 confirms the value, see [Reading a write back](#reading-a-write-back).
 
-Every SettingsAck on hardware carries status 2 (SUCCESS). The status is a literal in the firmware, set on the one send path. It means the glasses parsed the message. It does not mean the value was applied. Visor therefore checks every write by reading the value back on svc33.
-
-Confidence: verified (every ack seen on hardware was SUCCESS, including for keys the glasses dropped). The literal is read from the firmware.
+Unconfirmed: whether any svc31 write gets a non-SUCCESS ack.
 
 ### The SettingsSyncData body
 
-Each write carries one field. The field number is the setting id. The wire type depends on the setting kind in [settings.tsv](https://github.com/macedonga/visor/blob/main/core/settings/src/main/resources/com/macedonga/visor/core/settings/settings.tsv).
+Each write carries one field. The field number is the setting's svc31 field in the [catalogue](Settings-catalogue). The wire type follows from the kind.
 
 | Kind | Wire encoding | Note |
 |---|---|---|
-| bool | varint, 1 or 0 | Some bool-looking toggles are int-kind in the table. Those take 1 or 0 as well. |
+| bool | varint, 1 or 0 | |
 | int | varint, unsigned | A negative value goes out as the ten-byte two's complement form. |
 | str | length-delimited UTF-8 | |
-| float | fixed64 (wire type 1), little-endian double | fixed32 is dropped by the glasses. |
+| float | fixed64 (wire type 1), little-endian double | The glasses drop fixed32. |
 
-The field numbers come from the Meta AI app's SettingsSyncData class. The firmware has no descriptor for them.
+Some int keys act as toggles. They take 1 or 0 as well.
 
-Confidence: from code for the encoding ([GlassesSettings.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/GlassesSettings.kt), `encodeWrite`). The float rule was verified on hardware on 2026-10-10.
+The firmware carries no descriptor for these field numbers. They are the field numbers of Meta's SettingsSyncData message.
 
 ### Which fields svc31 applies
 
-The `parsed` column of settings.tsv marks the keys this firmware's settings service has a handler for. The column flags 174 keys. The desktop client's notes list 140 keys for build 70523680060800100. The 2026-10-10 flip test ran on build 72387580077200100.
+The parsed flag in the catalogue marks the keys that this firmware's settings service has a handler for.
 
-- A write to a parsed field is applied. Some parsed fields, such as `current_media_provider`, keep the old value over svc31 and take the new one over RLDrive.
-- A write to a field the firmware does not parse is acked SUCCESS and dropped. Two unparsed keys tried on hardware stored nothing in any namespace, measured 2026-09-17.
-- The parsed list is not a guarantee in the other direction. `live_notes_user_consented` is not on it and is stored.
+- A write to a parsed field is applied. A svc31 write to `current_media_provider` leaves the old value in place. The new value takes effect only over RLDrive.
+- A write to an unparsed field is acked SUCCESS and dropped. On the two unparsed keys tested, nothing was stored in any namespace.
+- The flag is not a full list of stored keys. `live_notes_user_consented` is not parsed and is stored.
 
-Confidence: verified for the examples above. The 174 count is from code. The settings.tsv table is the one this app ships, so it wins over the notes.
+## Keys with no usable svc31 field
 
-## Keys without a usable svc31 field: RLDrive kv objects
+A key with no svc31 field is written into RLDrive. The phone adds a kv object to round 2 of a sync of that key's namespace. The object carries the phone's fixed writer id and a version one step past the last one seen. The next read shows the object stored.
 
-A key with no field, or with `parsed` unset, is written into RLDrive. Visor adds a kv object to round 2 of a sync of that key's namespace. The object carries Visor's own writer id and a version one step past the last one seen.
-
-The read-back that follows shows the object stored. The sources do not show whether the settings service applies the object while the glasses run. The writer id is a fixed UUID constant in [RlDrive.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/RlDrive.kt).
-
-Confidence: stored and read back on the glasses, verified on 2026-10-09 and 2026-10-10. Applied live: unknown.
+Unconfirmed: whether the settings service applies the object while the glasses run.
 
 ## Namespaces
 
-Each setting lives in one namespace. settings.tsv names it in column five. Two namespaces are scoped by the device uuid from svc100. The scoped name is `<device-uuid>@<namespace>`. Asking for the bare name of a scoped namespace reads an empty one.
+Each setting lives in one namespace. The [catalogue](Settings-catalogue) gives the namespace of each key.
 
-| Namespace on the glasses | Scoped | What is in it |
-|---|---|---|
-| `<device-uuid>@individual_device_settings` | yes | Most settings. |
-| `<device-uuid>@individual_device_sensitive_settings` | yes | `companion_phone_numbers`. |
-| `local_device_settings` | no | Screen brightness, do not disturb, onboarding status and the thermal flags. |
-| `shared_settings_namespace_1` | no | Cloud updates and some autocapture settings. |
+| Namespace | Scoped by device uuid |
+|---|---|
+| `individual_device_settings` | yes |
+| `individual_device_sensitive_settings` | yes |
+| `local_device_settings` | no |
+| `shared_settings_namespace_1` | no |
 
-Visor reads all four namespaces on every full read. When the device uuid is empty it reads only the two bare ones.
+A scoped namespace is named `<device-uuid>@<namespace>`. The device uuid comes from svc100. A read of the bare name of a scoped namespace returns an empty namespace.
 
-Asking for a namespace that does not exist creates it on the glasses, empty. An early version of the desktop client created four such namespaces on hardware, measured 2026-09-15.
-
-Confidence: from code for the four names. The scoping and the create-on-ask behavior are verified on hardware (2026-09-15 and 2026-09-17, desktop client).
+Asking for a namespace that does not exist creates it on the glasses, empty.
 
 ## The sync rounds
 
-A sync runs on one channel. Visor opens one request per namespace, each with its own request id. The glasses tie every reply to its request through field 18.
+A sync runs on one channel. The phone opens one request per namespace, each with its own request id. The glasses tie every reply to its request through field 18.
 
-1. Round 0, phone: the versions the phone holds, per writer and per type. On a full read the phone declares nothing and asks for everything.
-2. Round 1, glasses: their versions, and every object newer than what the phone declared.
-3. Round 2, phone: their versions echoed back, plus any objects to push. Visor sends this round in every case.
+1. Round 0, phone: the versions the phone holds, per writer and per type. A full read declares nothing and asks for everything.
+2. Round 1, glasses: their versions, and every object newer than the versions the phone declared.
+3. Round 2, phone: their versions echoed back, plus any objects to push.
 4. Round 3, glasses: `terminated` set to 1.
 
-A phone that stops after round 1 leaves the sync open on the glasses side. Round 2 costs one message and closes it.
-
-Confidence: verified on hardware, measured 2026-09-16. Four namespaces finish in about 0.2 to 0.4 s with no waiting between them. The 15 to 30 s reads of an early version were a bug, not a property of the glasses.
+A phone that stops after round 1 leaves the sync open on the glasses side. Round 2 closes it.
 
 ### Message fields
 
@@ -108,65 +98,44 @@ Confidence: verified on hardware, measured 2026-09-16. Four namespaces finish in
 | | 3 | data, which is the value as text |
 | | 8 | deleted |
 
-Confidence: from code ([RlDrive.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/RlDrive.kt)), verified on hardware.
-
 ### Only set values are stored
 
-A read returns only the keys somebody has set. Every other key takes the default from the firmware schema. The current value is the schema default, overlaid with the kv object when one exists. Only the second kind survives a factory reset.
+A read returns only the keys somebody has set. Every other key takes the default from the firmware schema. The current value is the schema default, overlaid with the kv object when one exists. Only kv objects survive a factory reset.
 
-Visor keeps the two apart in `SettingsState.stored`. Its `value` function falls back to the default from settings.tsv.
-
-Confidence: verified on hardware, 2026-09-17. The default values come from an older firmware image, so a default shown for a never-set key may be stale.
+Unconfirmed: whether the schema defaults match the current build. They may come from an older firmware image.
 
 ### Replicas and versions
 
-RLDrive replicates each namespace between writers. Every writer id keeps a counter per type. A phone that only reads declares its own writer at version 0. A phone that pushes counts its writer up by one for each object it adds. A push therefore looks to the glasses like another replica of the namespace.
-
-Confidence: verified on hardware, 2026-09-16 and 2026-10-09.
+RLDrive replicates each namespace between writers. Every writer id keeps a counter per type. A phone that only reads declares its own writer at version 0. A phone that pushes counts its writer up by one for each object it adds. To the glasses, a push looks like another replica of the namespace.
 
 ### Deltas
 
-A sync that declares the versions seen last time asks only for what changed. An unchanged namespace answers round 1 with no objects. After a write, the answer holds the one object that moved. Visor keeps the versions from the previous read and declares them on every later read.
-
-The glasses never start a sync. Two 30 s holds after a svc31 write, with completed syncs behind them, showed nothing on svc33. Every read starts on the phone.
-
-Confidence: verified on hardware, 2026-09-16.
+A sync that declares the versions seen last time asks only for what changed. An unchanged namespace answers round 1 with no objects. After a write, the answer holds the objects that moved. The glasses do not start a sync. Every read starts on the phone.
 
 ### Chunking above one kilobyte
 
 A reply over about 1024 bytes of SyncMessage comes in pieces. Each piece is a CHUNKED_SYNC_MESSAGE, type 5. The pieces share a chunk id in field 5, count themselves in field 7, and number themselves in field 8. The pieces are slices of one serialized SyncMessage, not messages of their own.
 
-The individual namespace answers round 0 with 2846 bytes in three chunks. An early reader parsed chunk 0 as a whole message, found no complete TypeData, and reported the namespace empty. Every write to that namespace then read back as unchanged, although the glasses had applied it. The reader reassembles by chunk id before it decodes. Visor does the same in `RlDriveResponder`.
+A reader must join the pieces by chunk id before it decodes them. Decoding piece 0 alone finds no complete TypeData. The namespace then reads as empty, and every write to it reads back as unchanged. One reply on the individual namespace came as 2846 bytes in three pieces.
 
-Visor also splits its own round 2 bodies over 1024 bytes into chunks. It writes the index as 0 on the first chunk. The glasses leave the index out there.
+The phone splits large round 2 bodies the same way. It writes index 0 on the first piece. The glasses leave the index out on their first piece.
 
-Confidence: verified for the glasses' replies (2026-09-17). The outgoing path is unknown on hardware.
+Unconfirmed: whether the glasses accept an explicit index 0 on an outgoing piece.
 
 ## Reading a write back
 
-A write is settled only by a read. Visor keeps each written key as pending, with the value it asked for. After every sync, a pending key is settled when the stored value means the same thing. The comparison depends on the kind. Bool compares as true or false. Int compares as a long. Float compares as a double. Text compares as text.
+A write is settled only by a read. The ack does not show whether the value took. After each sync, compare the stored value with the value written. The comparison depends on the kind.
 
-A pending key that is still unsettled three seconds after its write is marked kept. Visor shows the kept state and retries the write once through RLDrive, when the key went out on svc31.
+- bool compares as true or false.
+- int compares as a long.
+- float compares as a double.
+- str compares as text.
 
-Refused writes return false before anything goes out. That happens when the link is not ready, the key is unknown or read-only, or the value does not encode.
-
-Confidence: from code ([GlassesSettings.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/GlassesSettings.kt)). The read-back timing was verified on hardware on 2026-09-17, when a write showed as changed within 0.6 s of the click.
-
-### Timing
-
-| Event | Delay | Confidence |
-|---|---|---|
-| Link ready to full read | at once | from code |
-| svc31 ack to delta read | at once | from code |
-| svc31 write to fallback read | 3.5 s | from code |
-| svc31 write to kept mark | 3 s | from code |
-| RLDrive push to read | 1 s | from code |
-| Read timeout | 8 s | from code |
-| svc31 write to read back as changed | under 0.6 s | verified 2026-09-17, desktop client |
+A value that does not read back as written is not yet settled.
 
 ## Sequence of a settings read
 
-The phone opens the sync on svc33. Each namespace is declared, answered and closed on the same channel. The read in Visor starts at every link ready, after every svc31 ack, and when the user asks for it.
+The phone opens the sync on svc33. Each namespace is declared, answered and closed on the same channel.
 
 ```mermaid
 sequenceDiagram
@@ -180,7 +149,7 @@ sequenceDiagram
 
 ## Sequence of a settings write on svc31
 
-A write to a parsed field goes out on svc31. The ack starts a delta read on svc33. The changed value comes back in that read, and the glasses have no further step to take.
+A write to a parsed field goes out on svc31. After the ack, the phone reads the value back on svc33. The changed value comes back in that read.
 
 ```mermaid
 sequenceDiagram
@@ -192,35 +161,10 @@ sequenceDiagram
     Glasses-->>Phone: "svc33 objects, the written key among them"
 ```
 
-## How Visor routes a write
-
-Visor sends a write through one of two paths. The flowchart shows the routing and the check that follows.
-
-```mermaid
-flowchart TD
-    A["write(key, value)"] --> B{"In catalogue and writable?"}
-    B -->|no| C["Refused, nothing sent"]
-    B -->|yes| D{"Parsed svc31 field?"}
-    D -->|no| E["RLDrive kv object in round 2<br/>namespace from settings.tsv"]
-    D -->|yes| F["svc31 type 2 with the field"]
-    F --> G["Delta read after the ack, or at 3.5 s"]
-    E --> H["Read at 1 s"]
-    G --> I{"Stored equals wanted?"}
-    H --> I
-    I -->|yes| J["Settled"]
-    I -->|no, after 3 s| K["Kept, one RLDrive retry for svc31 keys"]
-```
-
-Confidence: from code ([GlassesSettings.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/GlassesSettings.kt), `write` and `writeDrive`). Contacts use other RLDrive namespaces through the same sync, see [Notifications-and-contacts](Notifications-and-contacts).
+Reference code: [RlDrive.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/RlDrive.kt), [GlassesSettings.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/GlassesSettings.kt)
 
 ## Open questions
 
-- Whether the settings service applies a kv object pushed into RLDrive while the glasses run. Stored and read back is verified. Applied is unknown.
-- Whether the glasses accept outgoing chunked round 2 messages. Visor writes index 0 on the first chunk, and the glasses leave it out. Unknown on hardware.
-- `writeDrive` falls back to the bare `individual_device_settings` name when the device uuid is empty. The bare name creates an empty namespace on the glasses. The fallback is in code. Its effect on hardware is not checked.
-- The desktop client's notes say the phone reads a delta every 30 s on a held link. Visor has no such timer. Visor's code wins over the notes, so it reads on connect, after acks and after writes only.
-- The desktop client's notes name three namespaces. Its code and Visor read four, because the sensitive namespace appeared in build 70523680060800100. The code wins.
-- The parsed list has 140 keys in the desktop client and 174 in settings.tsv, on two different builds. Which build the 174 count came from is not recorded in the code.
-- Whether any svc31 write gets a non-SUCCESS ack. None seen on hardware, and the ack is a fixed literal in the firmware.
-- Whether the kept retry through RLDrive helps for every key it is used on. Verified only for a few keys.
-- Restore writes the schema default, which may be stale for the current build. See [Settings-catalogue](Settings-catalogue) for the defaults Visor shows.
+- Unconfirmed: whether the settings service applies a kv object pushed into RLDrive while the glasses run. Storing and reading back is confirmed.
+- Unconfirmed: whether the glasses accept outgoing chunked round 2 pieces with an explicit index 0.
+- Unconfirmed: whether any svc31 write gets a non-SUCCESS ack.

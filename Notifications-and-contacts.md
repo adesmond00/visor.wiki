@@ -1,22 +1,22 @@
-Visor mirrors the phone's notifications to the glasses over DataX service 46. It also keeps the glasses' contact list in step with the phone's address book. This page covers the messages, how the glasses name a sender, the contact sync, which apps Visor mirrors, and what the glasses do with them.
+The phone mirrors its notifications to the glasses over DataX service 46. It also copies its contacts into the glasses' RLDrive namespace, so the glasses can match a sender to a name. This page covers the svc46 messages, the providers, how the glasses name a sender, the contacts sync and the chunking.
 
 ## The notification channel
 
-Service 46 (`sg_wearable_notification`) carries the phone's notifications. Visor sends one message type only: type 1, `MT_UPSERT_CHUNK`. Visor does not send a removal, and it does not read the glasses' replies (type 2 and type 1027). No handler for a notification removed on the phone was found in the code.
+Service 46 (`sg_wearable_notification`) carries the phone's notifications. The phone sends one message type: type 1, `MT_UPSERT_CHUNK`. The phone sends no removal. The glasses' replies, types 2 and 1027, are not described here.
 
 Each type 1 message holds a ChunkEnvelope:
 
 | Field | Type | Holds |
-| --- | --- | --- |
+|---|---|---|
 | 1 | string | Random UUID |
-| 2 | varint | Index, always 0 |
-| 3 | varint | Final flag, always 1 |
+| 2 | varint | Index, 0 |
+| 3 | varint | Final flag, 1 |
 | 4 | bytes | NotificationData |
 
 The NotificationData holds:
 
 | Field | Holds |
-| --- | --- |
+|---|---|
 | 1 | Notification key from the phone |
 | 2 | NotificationType: 1 incoming message, 7 apps, 14 mirrored |
 | 3, 4 | Title and text |
@@ -26,54 +26,81 @@ The NotificationData holds:
 | 9 | App icon, a 32 by 32 PNG |
 | 10 | Importance |
 | 11 | Push id, a UUID |
-| 12 | Chat extras for providers 1, 2 and 4 |
-| 13 | Native extras for providers 3 and 7 |
-| 14 | Mirrored extras for type 14: app name, flags, category, key, channel |
+| 12 | Chat extras, for providers 1, 2 and 4 |
+| 13 | Native extras, for providers 3 and 7 |
+| 14 | Mirrored extras, for type 14 |
 | 16 | NotificationProvider |
 | 20 | UUID, the same as field 11 |
-| 22 | Presentation, always 0 |
+| 22 | Presentation, 0 |
 
-The NotificationProvider values are 1 Messenger, 2 WhatsApp, 3 native, 4 Instagram, 7 SMS and 8 mirrored. Visor's code also lists 9 as system. The notes list 9 as Facebook. See the open questions.
+The chat extras (field 12) hold:
 
-Confidence: from code. The field numbers come from the Meta AI app and the glasses' notification protos, as the working notes record them.
+| Field | Holds |
+|---|---|
+| 1 | Group name, for groups |
+| 2 | Thread id |
+| 10 | Group flag, 1 for a group |
+| 11 | WhatsApp flag, 1 for WhatsApp |
+| 12 | Sender id, such as a WhatsApp id or a phone number |
+| 13 | Sender name |
+| 14 | Thread name |
+| 15 | Notification key |
+| 17 | Post time in milliseconds |
 
-The media provider value goes through the settings channel, not through service 46. It is the setting `current_media_provider`, which Visor writes. It holds the package of the first media session that is playing. It is empty when none plays, and `no_notification_access` when Visor's listener is not connected. Settings writes are described on [Settings-and-RLDrive](Settings-and-RLDrive).
+The native extras (field 13) hold:
 
-Confidence: from code.
+| Field | Holds |
+|---|---|
+| 1 | Sender id, a phone number |
+| 7 | Thread id |
+| 8 | Thread name |
+| 12 | Sender name |
+
+The mirrored extras (field 14) hold: 1 app name, 2 flags, 3 category, 4 notification key and 6 channel.
+
+The NotificationProvider values are 1 Messenger, 2 WhatsApp, 3 native, 4 Instagram, 7 SMS and 8 mirrored. The name of provider 9 is unconfirmed.
+
+### The media provider setting
+
+The media app is not sent on svc46. The phone writes the setting `current_media_provider` instead. Its value is the package name of the media app that is playing. It is empty when none plays. It holds `no_notification_access` when the phone has no notification listener access. See [Settings-and-RLDrive](Settings-and-RLDrive) for how settings are written.
 
 ## How the glasses name a sender
 
-The glasses take a chat sender's name from the thread name, not from the sender field. For WhatsApp, Messenger and Instagram, that is field 14 of the chat extras (field 12 of NotificationData). For SMS and native messages, it is field 8 of the native extras (field 13 of NotificationData).
+The glasses take a chat sender's name from the thread name, not from the sender field. For WhatsApp, Messenger and Instagram, the thread name is field 14 of the chat extras. For SMS and native messages, it is field 8 of the native extras.
 
-For a direct chat Visor sets the thread name to the sender's name. For a group it sets the group name. Field 12 holds the sender id, such as a WhatsApp id or a phone number, and field 13 holds the sender.
+For a direct chat, the thread name is the sender's name. For a group, it is the group name.
 
-Without a thread name the glasses say "Unknown contact", even when the sender is in their contacts. The glasses look up the thread name among their contacts, and say "Unknown contact" when the lookup fails. Read from the firmware.
+Without a thread name, the glasses say "Unknown contact", even when the sender is in their contacts. The glasses look the thread name up among their contacts. When the lookup fails, they say "Unknown contact".
 
-Observed on the glasses on 2026-10-10. Confidence: verified (2026-10-10) for the "Unknown contact" result. From code for the lookup.
+Unconfirmed: which other fields the glasses use for the sender.
 
 ## Contacts
 
-Visor copies the phone's contacts into the glasses' `contacts_native` namespace over RLDrive (service 33). The working notes say the glasses build their voice name model from that list right after the sync.
+The phone copies its contacts into the glasses' `contacts_native` namespace over RLDrive on svc33.
 
-Each object has the type `contact`. Its uri is the Android contact id. Its data is a FlexBuffers map with these keys: `name`, `nicknames`, `relationship`, `phoneNumbers`, `contactType`, `isFavorite`, `profilePictureUri`, `shareableEncryptedChatID`, `scoreSharedAt`, `isE2EE` and `groupParticipants`. Visor writes empty values for the keys it does not fill from the phone.
+Unconfirmed: whether the glasses build their voice name model from this list after the sync.
 
-`phoneNumbers` holds one entry per number: type code, calling code, label and number, separated by commas, with the entries joined by semicolons. The type codes are 0 work, 1 home, 2 mobile and 3 other. The calling code comes from the number's prefix. Visor knows the one-digit codes 1 and 7, and the two-digit codes that are in its list. Other codes have three digits.
+Each contact is an object of type `contact`. Its uri is the phone's contact id. Its data is a FlexBuffers map with these keys: `name`, `nicknames`, `relationship`, `phoneNumbers`, `contactType`, `isFavorite`, `profilePictureUri`, `shareableEncryptedChatID`, `scoreSharedAt`, `isE2EE` and `groupParticipants`. The phone writes empty values for the keys it does not fill.
 
-The sync runs when the glasses become ready, 10 seconds after the link is up. It also runs 5 seconds after the phone's contacts change. Each run:
+`phoneNumbers` holds one entry per number. Each entry has five comma-separated fields: a type code, a calling code, a label, the number, and an empty fifth field. The entries are joined by semicolons.
 
-1. Reads the phone's contact rows with a contact id, a name and a normalized number.
-2. Reads the glasses' current `contacts_native` objects over RLDrive, in a round 0 request.
-3. Compares each object's data with the copy the glasses hold.
-4. Sends the changed objects and a tombstone (deleted flag) for each removed contact, in batches of 100.
+- Type codes: 0 work, 1 home, 2 mobile, 3 other.
+- The calling code is the E.164 prefix of the number. The codes 1 and 7 have one digit. These codes have two digits: 20 27 30 31 32 33 34 36 39 40 41 43 44 45 46 47 48 49 51 52 53 54 55 56 57 58 60 61 62 63 64 65 66 81 82 84 86 90 91 92 93 94 95 98. Other codes have three digits.
 
-Confidence: from code. The glasses' use of the list is read from the firmware, and the name model is in the working notes of 2026-10-10.
+The sync runs as follows:
 
-### The 1 KB chunking
+1. The phone reads the glasses' current `contacts_native` objects over RLDrive, in a round 0 request.
+2. The phone compares each contact with the copy the glasses hold.
+3. The phone sends the changed contacts. For each removed contact it sends a tombstone, an object with the deleted flag (field 8) set.
+
+Unconfirmed: whether the glasses need other namespaces for WhatsApp, Messenger and Instagram senders. The phone sends only `contacts_native`.
+
+### Chunking
 
 An RLDrive message whose SyncMessage data is over 1024 bytes goes out as slices. Each slice is a CHUNKED_SYNC_MESSAGE (type 5):
 
 | Field | Holds |
-| --- | --- |
+|---|---|
 | 1 | Type 5 |
 | 2 | One slice of the SyncMessage bytes, at most 1024 |
 | 5 | Id shared by the slices, a random UUID |
@@ -81,98 +108,43 @@ An RLDrive message whose SyncMessage data is over 1024 bytes goes out as slices.
 | 7 | Total number of slices |
 | 8 | Index of this slice, from 0 |
 
-Visor's `chunks` splits the message. `RlDriveResponder` puts the slices back together by id before it decodes them. Without the split, the glasses drop the message silently. See [Settings-and-RLDrive](Settings-and-RLDrive).
+The glasses join the slices by id before they decode the message. Without the split, the glasses drop the message silently. See [Settings-and-RLDrive](Settings-and-RLDrive) for the reassembly rule on the glasses' own replies.
 
-Confidence: from code. Verified (2026-10-10) for the silent drop, from the working notes.
+Unconfirmed: whether the glasses accept an explicit index 0 on the first slice. Their own first slice carries no index.
 
-## Service 1023 is telemetry
+Reference code: [GlassesNotification.kt](https://github.com/macedonga/visor/blob/main/app/src/main/kotlin/com/macedonga/visor/notify/GlassesNotification.kt), [Contacts.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/Contacts.kt), [RlDrive.kt](https://github.com/macedonga/visor/blob/main/core/settings/src/main/kotlin/com/macedonga/visor/core/settings/RlDrive.kt)
 
-Service 1023 (`nabu`) carries telemetry events that the Meta app forwards to Meta. Visor does not read or send it. The constant 1023 in Visor's assistant code is a message type on service 15, not this service.
+## What the glasses do with the messages
 
-Confidence: from code for the Meta app's role, read from the Meta app. No use of service 1023 was found in the Visor code.
+The glasses' own announcer speaks the messages. The phone does not speak them.
 
-## Which notifications go to the glasses
-
-Four classes in `app/.../notify/` decide what goes out:
-
-- [MirrorListener.kt](https://github.com/macedonga/visor/blob/main/app/src/main/kotlin/com/macedonga/visor/notify/MirrorListener.kt): the notification listener. It gets each posted notification and sends it.
-- [NotifyChoice.kt](https://github.com/macedonga/visor/blob/main/app/src/main/kotlin/com/macedonga/visor/notify/NotifyChoice.kt): the master switch. It is on unless the person turns it off.
-- [NotifyApps.kt](https://github.com/macedonga/visor/blob/main/app/src/main/kotlin/com/macedonga/visor/notify/NotifyApps.kt): the apps the person has muted. Every other app is heard from its first notification. It also records when each app last posted something the glasses would take. It writes at most once a minute per app, to list the busy apps first.
-- [PhoneContacts.kt](https://github.com/macedonga/visor/blob/main/app/src/main/kotlin/com/macedonga/visor/notify/PhoneContacts.kt): the contact sync described above.
-
-The listener sends a notification when all these hold:
-
-1. It is not from Visor, from the system UI or from the Android system.
-2. It is not ongoing, and it is not a group summary.
-3. It has a title or text.
-4. Its importance is at least default.
-5. It is not from the default SMS app or the default dialer. Their messages and calls reach the glasses over Bluetooth already, the code says.
-6. The master switch is on, the glasses are ready, and the app is not muted.
-
-The chat apps take another path. WhatsApp (`com.whatsapp`, `com.whatsapp.w4b`) is provider 2, Messenger (`com.facebook.orca`, `com.facebook.mlite`) is provider 1, and Instagram (`com.instagram.android`) is provider 4. For these Visor reads the newest message from the notification's messaging style, and sends it as an incoming message (type 1) with the chat extras. Other apps go as mirrored notifications (type 14, provider 8).
-
-For a chat message, Visor also keeps the app's own reply action. A reply from the glasses fills that action's reply field on the phone. Confidence: from code.
-
-### Held while the assistant talks
-
-A notification that arrives while the assistant is talking is held, not sent. The assistant counts as talking when Visor's assistant is thinking or speaking, or when Live AI runs. It also counts when the glasses report an attention state: WAKE, LISTENING, PROCESSING, RESPONDING or LONG_RUNNING_SESSION_ACTIVATED. Visor keeps the newest notification per key. It sends the held ones 1.5 seconds after the talk ends, or after 120 seconds at most.
-
-Confidence: from code.
-
-```mermaid
-flowchart TD
-    A["Phone posts a notification"] --> B{"Passes wanted(), not muted, master switch on?"}
-    B -->|no| X["Dropped"]
-    B -->|yes| C{"Chat app?"}
-    C -->|yes| D["Incoming message, type 1, provider 1, 2 or 4"]
-    C -->|no| E["Mirrored, type 14, provider 8"]
-    D --> F{"Glasses talking?"}
-    E --> F
-    F -->|yes| G["Held per key, sent after quiet"]
-    F -->|no| H["svc46 type 1 to the glasses"]
-    G --> H
-```
-
-## From a notification to the glasses speaking it
-
-The next diagram follows one chat message. The glasses speak it only when their own announcer is set to read messages from that provider. Visor does not set that setting. See the open questions.
+The sequence below follows one chat message from the phone to the announcer.
 
 ```mermaid
 sequenceDiagram
     participant Phone
     participant Glasses
-    Phone->>Phone: App posts a notification, MirrorListener checks it
-    Phone->>Phone: Chat app, so read the newest message and its sender
-    alt Glasses are talking
-        Phone->>Phone: Hold the notification until quiet, at most 120 s
-    end
     Phone->>Glasses: svc46 type 1, ChunkEnvelope with NotificationData
-    Glasses->>Glasses: Name the sender from the thread name, field 14
-    Glasses->>Glasses: Announcer speaks the message in their own voice
+    Glasses->>Glasses: Name the sender from the thread name, chat extras field 14
+    Glasses->>Glasses: Announcer speaks the message in its own voice
 ```
 
-Confidence: verified (2026-10-10) for the spoken sender name and the "Unknown contact" result. Inferred for the order of the steps on the glasses' side.
+- The glasses accept type 14 on firmware 70523680060800100, but they do not speak it.
+- The glasses speak chat messages only from providers their announcer has enabled.
+- The announcements depend on `assistant_detailed_logging_enabled`. It was 0 when WhatsApp and Messenger messages were announced.
 
-## What the glasses do with the messages
+Unconfirmed: the exact effect of `assistant_detailed_logging_enabled`.
 
-- Notifications of type 14 are accepted by the glasses but not spoken on firmware 70523680060800100. The working notes saw this on 2026-10-10. Confidence: verified (2026-10-10).
-- The glasses speak chat messages only from providers their announcer has enabled. The notes read this from the firmware, and Visor does not write that setting. No write of the comms provider settings was found in the code.
-- The notes also found a firmware mode that drops announcements, tied to the setting `assistant_detailed_logging_enabled`. With that setting false the glasses announced WhatsApp and Messenger messages on 2026-10-10. Visor does not write that setting either.
+## Service 1023
 
-Confidence: verified (2026-10-10) for the observations. From code for the absence of the writes.
-
-Visor does not read notifications aloud on the phone. The glasses' own announcer is the only speaker.
-
-Confidence: from code. The notify package has no speech output.
+Service 1023 (`nabu`) carries telemetry that the Meta app forwards to Meta. No notification or contact message uses it.
 
 ## Open questions
 
-- What the glasses do with a removal (type 1022), and what their replies (type 2 and type 1027) carry. Visor sends no removal and reads no reply.
-- The provider 9. Visor's code says system, the notes say Facebook. Unknown which is right.
-- The glasses' per-app mirroring setting (`sg_allow_mirrored_notifications`, `mirrored_notification_app_settings`) is not written by Visor. Whether a fresh install mirrors anything depends on the glasses' defaults. Unknown.
-- Whether the glasses announce type 14 notifications on other firmware. Not tested.
-- Whether the glasses' announcer needs settings Visor does not write before it speaks chat messages. Unknown for a glasses with default settings.
-- The chunk index. Visor writes index 0 explicitly on the first slice, and the glasses' own first slice carries no index. Whether the glasses accept the explicit 0 is not recorded.
-- Which fields the glasses use for the sender beyond the thread name. Not tested.
-- Contacts for WhatsApp, Messenger and Instagram. Visor syncs only `contacts_native`. Whether the glasses need the other namespaces for those senders is unknown.
-- The `wanted()` rule that skips the SMS app and the dialer depends on the phone's defaults. Not tested on a phone where those are other apps.
+- What the glasses do with a removal (type 1022), and what their replies (types 2 and 1027) carry.
+- The name of provider 9.
+- Unknown: whether a glasses with default settings mirrors any notification. The settings that control mirroring are `sg_allow_mirrored_notifications` and `mirrored_notification_app_settings`.
+- Unconfirmed: whether the glasses announce type 14 notifications on other firmware.
+- Unknown: whether the announcer needs other settings before it speaks chat messages from a glasses with default settings.
+- Unknown: which fields the glasses use for the sender beyond the thread name.
+- Unknown: whether the glasses need the WhatsApp, Messenger and Instagram contact namespaces for their senders.

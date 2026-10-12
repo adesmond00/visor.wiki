@@ -1,10 +1,8 @@
-DataX is the message layer inside an AirShield frame. It carries service traffic over numbered channels, and one frame can hold several messages back to back. This page covers the header, opening frames and continuations, fragments, channel ids, the channel registry, and the error codes on a channel.
+DataX is the message layer inside an AirShield frame. It carries service traffic over numbered channels, and one frame can hold several messages back to back. This page covers the header, tags, opening frames and continuations, fragments, channel ids, the channel registry rules, status frames and the error codes on a channel.
 
 ## Where DataX sits
 
 Each AirShield frame carries plaintext that DataX splits into messages. Every message has a 4-byte fixed header, optional extension tags and a payload. The AirShield layer is described in [AirShield-frames-and-ciphers](AirShield-frames-and-ciphers).
-
-Confidence: from code. The layout is in [Header.kt](https://github.com/macedonga/visor/blob/main/core/protocol/src/main/kotlin/com/macedonga/visor/core/protocol/Header.kt). The walker is in [DataXConnection.kt](https://github.com/macedonga/visor/blob/main/core/session/src/main/kotlin/com/macedonga/visor/core/session/DataXConnection.kt). Visor runs this on real glasses as of 2026-10-05, so the layout is verified in use.
 
 ## Fixed header and extension tags
 
@@ -26,23 +24,21 @@ The fixed header is 4 bytes. The extension tags follow it, and each tag is 4 byt
 | 1 | 7 to 0 | `d1`. Used only by tag 5 (priority). |
 | 2 to 3 | 15 to 0 | Value, big-endian |
 
-| Tag id | Name in Visor | Value | Effect on parse |
+| Tag id | Name | Value | Effect on parse |
 |---|---|---|---|
-| 1 | service id | service number | Sets the service. A value of 0 also sets `isClosed`. |
+| 1 | service id | service number | Sets the service. A value of 0 closes the channel. |
 | 2 | message type | type number | Sets the message type. |
 | 3 | error id | status code | Marks a status frame. The payload is empty. |
-| 4 | message type, closed form | type number | Sets the message type and `isClosed`. |
-| 5 | QoS | `d1` priority, value experience tag | Recorded, not used. |
+| 4 | message type, closed form | type number | Sets the message type and closes the channel. |
+| 5 | QoS | `d1` priority, value experience tag | Priority in `d1`. The meaning of the value is unconfirmed. |
 
-Visor writes tags in the order service, type, error, QoS. Visor's `Header.build` refuses a payload above 16383 bytes. Visor never splits an outbound message.
-
-Confidence: from code, and verified in use on real glasses as of 2026-10-05.
+The phone writes tags in the order service, type, error, QoS. A message above 16383 bytes does not fit in one header.
 
 ## Opening frame, continuations and the type cache
 
 A channel's first message carries the service tag (tag 1) and the message type tag (tag 2). Later messages on the same channel may omit both. The glasses omit the type tag when the type has not changed since the last message on that channel.
 
-Visor's parser reports `serviceId` 0 and `messageType` 0 for a message with no tags. `DataXConnection` then fills the type from the last type seen on that channel. A status frame with an error tag keeps its own type, which is absent.
+A receiver reads a message with no tags as service 0 and type 0. It then takes the type from the last type seen on that channel. A status frame keeps its own type, which is absent.
 
 | Frame | Tags present | Parsed as |
 |---|---|---|
@@ -65,21 +61,15 @@ A message with no tags, 17 bytes of payload, on channel `0x8002`:
 00 11 80 02
 ```
 
-Confidence: from code for the parse and the cache. The sending rule is described in the next paragraph. The status frame and continuation are verified by the glasses accepting them.
-
-On send, Visor passes the service and type only where the call site sets them. The trust exchange and the airship receiver tag the type on each message. `DataXConnection.sendOnService` tags the service on the first message of a channel and the type on every message. The assistant sends some stream frames with no tags at all, in `Assistant.kt`.
-
-lensbreak says a sender should send a bare continuation when the type is unchanged. It also says that tagging every chunk starved the peer's decoder in an audio burst. Visor tags every airship chunk, and the airship path works on real glasses. This is a difference between the two clients. Visor's behavior wins for airship. The audio case is not rechecked in Visor.
-
-Confidence: from code for what each call site sends. Verified for airship chunks and the status frame. The audio burst result comes from lensbreak's design notes, measured 2026-09-12.
+A sender should send a bare continuation when the type is unchanged. Tagging every chunk may starve the peer's decoder during an audio burst. Unconfirmed: the size of that effect. Airship chunks carry the type tag on every message, and the glasses accept them.
 
 ## Fragments and reassembly across frames
 
-A message can be longer than the rest of the AirShield frame that carries its header. The glasses do this. Every airship transfer uses 1024-byte messages, and some of them cross a frame boundary. The rest of the message comes at the start of the next frame as raw bytes with no header.
+A message can be longer than the rest of the AirShield frame that carries its header. The glasses do this. Airship transfers use 1024-byte messages, and some of them cross a frame boundary. The rest of the message comes at the start of the next frame as raw bytes with no header.
 
-Visor keeps one fragment slot. A fragment is always finished by the next frame before any other message is read, so one slot is enough.
+A receiver keeps one fragment slot. A fragment is always finished by the next frame before any other message is read, so one slot is enough.
 
-The measured case, from lensbreak on 2026-09-13, is a frame of 4096 bytes of plaintext. The message starts at offset 3084 with a 4-byte header that declares a 1024-byte payload.
+The example below is a frame of 4096 bytes of plaintext. The message starts at offset 3084 with a 4-byte header that declares a 1024-byte payload.
 
 | Part of frame 1 | Bytes | Notes |
 |---|---|---|
@@ -111,13 +101,11 @@ The walker works in this order.
 2. If the rest of the frame holds `wire_total` bytes, take the message and move on.
 3. If not, strip the pad from the end of the frame and count what is left. If at least 4 bytes are left and fewer than `wire_total`, the message is a fragment. Hold the head of its payload and the number of bytes still owed.
 4. In the next frame, strip the pad, take the owed bytes from the front, and deliver the message when all bytes have arrived.
-5. A frame that does not end on a 16-byte boundary has pad. The pad is `N` copies of the byte `N + 0xC0`, with `N` from 1 to 16. Visor's `withoutPad` checks that all `N` bytes match.
+5. Data is padded out to a 16-byte boundary. The pad is `N` copies of the byte `N + 0xC0`, with `N` from 1 to 16. All `N` bytes must match.
 
-Trap. The pad must come off before a fragment's length is counted. A whole message does not care, because the walker stops before the pad. A fragment does. If the pad counts as data, the message comes out the right length with the wrong bytes at the end. lensbreak saw exactly this as a checksum mismatch on a transferred file on 2026-09-13.
+Trap. The pad must come off before a fragment's length is counted. A whole message does not care, because the walker stops before the pad. A fragment does. If the pad counts as data, the message comes out the right length with the wrong bytes at the end. The result is a file that fails its checksum.
 
-Visor does not split an outbound message across frames. An outbound message above 16383 bytes is refused in `Header.build`.
-
-Confidence: from code for the walker. Verified on real glasses for airship transfers that cross frame boundaries. The measured numbers come from lensbreak, 2026-09-13.
+A phone does not split an outbound message across frames. An outbound message above 16383 bytes cannot be sent.
 
 ## Channel ids and the originator bit
 
@@ -134,44 +122,24 @@ The phone allocates its service channels from a counter that starts at 2. Channe
 
 Each side allocates ids for its own channels. The glasses allocate theirs in the same range. Both sides can therefore use the same low number. The originator bit tells the two apart. A frame with bit 15 set is on a channel the peer opened. A frame with bit 15 clear is a reply on a channel this side opened.
 
-Visor's `ChannelRegistry` does this with two maps. `local` holds channels this side opened. `peer` holds channels the glasses opened. An inbound frame goes to `peer` when bit 15 is set and to `local` when it is clear. The key is the low 15 bits of the id.
+The glasses can open a channel with the same low number as a phone channel, and both channels carry traffic. See the sequence below.
 
-Visor's counter is a plain counter. It does not move above the highest channel the peer has used. lensbreak's `datax.md` describes such a high-water mark, with a method called `note_peer_channel`. lensbreak's `registry.py` has no such method, and Visor does not have one either. The code wins. The two maps keep the allocations apart without it.
+## Channel registry rules
 
-Visor creates a new registry on every connection. The counter restarts at 2 on every connection.
+The registry answers one question: which service is this channel talking to, right now. A phone follows these rules.
 
-Confidence: from code for the maps and the counter. Measured on hardware on 2026-09-16, per lensbreak's decision record. The capture showed the glasses opening `0x8015` for a sender while the phone held `0x8015` for svc28, and both channels carried traffic. The decision is in the desktop client's records of 2026-09-16.
+1. Keep two maps, both keyed on the low 15 bits of the channel id. `local` holds channels this side opened. `peer` holds channels the glasses opened.
+2. An inbound frame with bit 15 set goes to `peer`. An inbound frame with bit 15 clear goes to `local`.
+3. Allocate each new local id with bit 15 set, and bind it to its service at once.
+4. When a frame from the glasses names a service, record that service for the channel in `peer`. The glasses name the service on the first message of a channel only. Later frames read service 0 and need this lookup.
+5. For an inbound channel, return the bound service, or 0 when nothing has named one.
+6. A frame with `isClosed` removes the peer binding for its channel.
 
-## Channel registry
+A plain counter works. It does not need to move above the channels the glasses use, because the originator bit keeps the two sides apart. Each connection starts again with empty maps and a counter at 2. Ids are not reused within one connection. Unconfirmed: whether the glasses expect a close frame for a channel the phone opened.
 
-`ChannelRegistry` answers one question: which service is this channel talking to, right now. It has four operations.
+The phone keeps one channel per service for each connection. The glasses answer on every open channel of a service. One channel per request would multiply every reply.
 
-1. `bindLocal` records the service of a channel this side opened. `openChannel` calls it.
-2. `bindInbound` records the service named on a frame from the peer. `GlassesSession` calls it when a frame has a service tag. A peer names its service on the first message of a channel only, so later frames read service 0 and need this lookup.
-3. `serviceForInbound` returns the service for an inbound channel, or 0 when nothing has named one.
-4. `closeInbound` removes a peer binding when a frame sets `isClosed`. `DataXConnection.receive` calls it.
-
-Visor never removes a local binding. Visor never sends a close frame, so no local channel is released in the current code. Channel ids are not reused within one connection.
-
-`DataXConnection.sendOnService` keeps one channel per service for each connection. The comment in the code says the glasses answer on every open channel of a service. One channel per request multiplied every reply.
-
-Confidence: from code. The decision to keep two maps and drop the settle is recorded in the desktop client's decision of 2026-09-16. Visor follows it. The settle that lensbreak waited for, 1.5 seconds before the ready state, is zero in Visor. `GlassesSession` requires it to be zero.
-
-## Opening and closing channels
-
-Opening a channel:
-
-1. The phone calls `openChannel(service)`. The registry allocates the next id with the originator bit set and binds it to the service.
-2. The first message on the channel carries the service tag and the type tag.
-3. Replies from the peer come on the mirror id with bit 15 clear.
-
-Closing a channel:
-
-1. A frame with service id 0 (tag 1 with value 0) or the closed form of the type tag (tag 4) sets `isClosed`.
-2. On receive, `DataXConnection.deliver` removes the peer binding for that channel.
-3. `GlassesSession` drops an empty close frame. It does not publish one as service data.
-
-The glasses open their own channels on their own. The sequence below shows two channels with the same low number, one from each side.
+The sequence below shows two channels with the same low number, one from each side.
 
 ```mermaid
 sequenceDiagram
@@ -187,19 +155,13 @@ sequenceDiagram
 
 The sequence shows two channels that both use low number 2. The phone opened `0x8002` for svc28. The glasses opened their own `0x8002` for svc20. Each side keeps the two in separate maps, so the frames do not mix. The phone answers the glasses' channel on its mirror `0x0002`.
 
-Confidence: from code for the registry. Verified on hardware for the originator rule and the mirror replies, as in the previous section.
-
 ## Status frames
 
-A status frame is a bare header with an error tag and no payload. It goes on the mirror of the channel it answers. Success is `0x1000`. `DataXConnection.sendStatus` builds the frame. The example in the earlier section is the success frame on channel `0x0002`.
-
-A status other than success is reported as a protocol error by `GlassesSession`, with the service and the code. The session keeps reading.
-
-Confidence: from code. Verified for success.
+A status frame is a bare header with an error tag and no payload. It goes on the mirror of the channel it answers. Success is `0x1000`. The example in the earlier section is the success frame on channel `0x0002`.
 
 ## Error codes on a channel
 
-These codes arrive as the error tag of a status frame. Their names come from the Meta AI app's DataX library, as read from the Meta AI app. Visor does not define most of them.
+These codes arrive as the error tag of a status frame. The names are as used in Meta's DataX library.
 
 | Code | Name | Meaning |
 |---|---|---|
@@ -211,37 +173,34 @@ These codes arrive as the error tag of a status frame. Their names come from the
 | `0xD010` | | Bad request. The protobuf body failed to parse. |
 | `0xE001` | write_would_block | The peer could not take the write. |
 
-Where Visor and the sources meet these codes:
+Where these codes appear on the wire:
 
-- `0xC001` is the code Visor sends to the glasses' pushes on services 30 and 79. Visor does this in `GlassesSession.handleMessage`. Visor hosts neither service.
-- `0xD001` does not mean one thing everywhere. On service 31, the settings service, lensbreak's notes say the dispatcher returns it for two cases. One is an unknown message type. The other is a type-2 body that fails to parse.
-- `0xD010` shows up on a Wi-Fi join. lensbreak's `atc_wifi.py` says the glasses reject a `JoinWifiDirectGroup` message with `0xD010` when field 4 is missing, instead of answering a status.
+- The phone answers pushes from the glasses on services 30 and 79 with `0xC001`.
+- `0xD001` does not mean one thing everywhere. On service 31, the settings service, the glasses return it for two cases. One is an unknown message type. The other is a type-2 body that fails to parse.
+- `0xD010` shows up on a Wi-Fi join. The glasses reject a `JoinWifiDirectGroup` message with `0xD010` when field 4 is missing, instead of answering with a status. See [Wi-Fi-Direct](Wi-Fi-Direct).
 
-Confidence: the names are from the Meta AI app's DataX library, read from the Meta AI app. From code for what Visor sends and reports. Observed on the wire for `0xC001` on the glasses' pushes, per lensbreak's notes. Observed on the wire for `0xD010` on the Wi-Fi join, per lensbreak's notes.
+## Pushes from the glasses after link setup
 
-## What the glasses open after link setup
+After link setup, the glasses open channels of their own, for example svc20. Some pushes need a reply from the phone.
 
-After link setup, the glasses push channels of their own. Visor's session and lensbreak handle them in different ways.
+| Push from the glasses | Phone reply |
+|---|---|
+| svc36 type 4096 or 4097 on their own channel | Success status, as trust. See [Identity-and-trust](Identity-and-trust). |
+| svc30 (device-peer trust) | `0xC001` |
+| svc79 (constellation auth) | `0xC001`. The phone sends no svc79 traffic of its own. |
+| Any other service | `0xC001` unless the phone handles the service. Unconfirmed: what the glasses do with an unanswered push. |
 
-| Push from the glasses | Visor | lensbreak |
-|---|---|---|
-| svc36 type 4096 or 4097 on their own channel | Acknowledged with success as trust. See [Identity-and-trust](Identity-and-trust). | Acknowledged with success as trust. |
-| svc30 (device-peer trust) | Answered `0xC001`. | Answered `0xC001`. |
-| svc79 (constellation auth) | Answered `0xC001`. | Answered `0xC001`. No svc79 of its own is sent. |
-| Any other service | Not answered, unless a responder is registered for it. | Answered `0xC001` on every such push. |
+The glasses also push a type 4096 message of about 551 bytes on their own channel after a change of owner. Its size suggests a certificate. Unconfirmed: its content. See [Identity-and-trust](Identity-and-trust).
 
-Visor's trust exchange acknowledges any svc36 push of type 4096 or 4097 on a channel with bit 15 set. The content of the push is not checked. The glasses also push a message of type 4096 with a body of about 551 bytes after a change of owner. lensbreak measured this on 2026-09-15. The size suggests a certificate. That reading is inferred.
+After the trust exchange, the phone waits for the glasses' EndLinkSetup on channel `0x8001`. It answers with success on `0x0001`. The phone does not need a fixed settle delay after that. Unconfirmed: whether the glasses need one.
 
-After the trust exchange, Visor waits for the glasses' EndLinkSetup on channel `0x8001`. It answers it with success on `0x0001`. Then it drains messages that are already decoded. It does not wait a fixed time. lensbreak's 1.5 second settle is not used.
-
-Confidence: from code for Visor and for lensbreak's readout rules. The reply order for svc36, svc30 and svc79 is observed on the wire, from the Meta AI app's captured reconnect that lensbreak follows. The glasses opening svc20 on their own was observed on hardware on 2026-09-12, per lensbreak's notes. What the glasses do when a push gets no answer in Visor is unknown.
+Reference code: [Header.kt](https://github.com/macedonga/visor/blob/main/core/protocol/src/main/kotlin/com/macedonga/visor/core/protocol/Header.kt), [DataXConnection.kt](https://github.com/macedonga/visor/blob/main/core/session/src/main/kotlin/com/macedonga/visor/core/session/DataXConnection.kt), [ChannelRegistry.kt](https://github.com/macedonga/visor/blob/main/core/session/src/main/kotlin/com/macedonga/visor/core/session/ChannelRegistry.kt)
 
 ## Open questions
 
-- Visor does not answer glasses pushes on services other than 30 and 79. lensbreak answers them with `0xC001`. What the glasses do with an unanswered push is not checked on hardware.
-- Visor tags the message type on most outbound messages. lensbreak says bare continuations are expected. The audio burst case is not rechecked in Visor.
-- lensbreak's `datax.md` describes a high-water mark that the registry does not implement. Neither client has one. The counter has no guard at `0x8000`. It is inferred that this cannot happen, because the counter restarts on each connection and a connection opens few channels. That is not measured.
-- `0xD001` has more than one meaning, and its meaning depends on the service. The sources do not say how to tell them apart on a given channel.
-- The 551-byte type 4096 push from the glasses is not parsed by either client. Its content is unknown.
-- Local channel bindings are never removed. A long session that opens many channels would keep them. Not measured.
-- The Meta AI app's library names `0xC001`, `0xD001` and `0xD010`. The sources do not give a full table of codes for each service.
+- What the glasses do with a push that gets no answer is not confirmed.
+- Whether tagging the type on every message starves the glasses' decoder in an audio burst is not confirmed.
+- Whether the glasses need the phone's channel ids to skip the ids they use is not confirmed.
+- `0xD001` has more than one meaning, and its meaning depends on the service. How to tell them apart on a given channel is not known.
+- The content of the 551-byte type 4096 push from the glasses is unknown.
+- No full table of error codes per service is known.
